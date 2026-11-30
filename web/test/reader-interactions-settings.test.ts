@@ -4,6 +4,8 @@ import {
   scrollTapZone,
   paginateTapZone,
   mobileTapZone,
+  isMobileReaderTap,
+  resolveReaderTapZone,
   isAtTopBoundary,
   isAtBottomBoundary,
   isTapGesture,
@@ -59,6 +61,42 @@ test('reader interactions - tap zones and gestures', () => {
   assert.equal(swipeDirection(100, 100, 200, 100), 'right')
   assert.equal(swipeDirection(100, 100, 110, 100), null) // too short
   assert.equal(swipeDirection(100, 100, 150, 200), null) // vertical diagonal
+})
+
+test('reader interactions - mobile top/bottom tap zones vs desktop tap zones', () => {
+  // 手机端上下对称热区（上 35% / 中 30% / 下 35%）边界断言
+  assert.equal(mobileTapZone(349, 1000), 'previous')
+  assert.equal(mobileTapZone(350, 1000), 'toggle')
+  assert.equal(mobileTapZone(649, 1000), 'toggle')
+  assert.equal(mobileTapZone(650, 1000), 'next')
+
+  // 手机端判定：触摸输入或窄屏（<768px）自动启用
+  assert.equal(isMobileReaderTap(390, 'mouse'), true)
+  assert.equal(isMobileReaderTap(844, 'touch'), true)
+  assert.equal(isMobileReaderTap(1280, 'mouse'), false)
+  assert.equal(isMobileReaderTap(768, 'mouse'), false)
+
+  // 手机竖屏平移分页模式：左上/右上均为上一页，左下/右下均为下一页，中间为菜单
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 40, clientY: 180, viewportWidth: 390, viewportHeight: 844, pointerType: 'touch' }), 'previous')
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 350, clientY: 180, viewportWidth: 390, viewportHeight: 844, pointerType: 'touch' }), 'previous')
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 40, clientY: 680, viewportWidth: 390, viewportHeight: 844, pointerType: 'touch' }), 'next')
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 350, clientY: 680, viewportWidth: 390, viewportHeight: 844, pointerType: 'touch' }), 'next')
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 195, clientY: 420, viewportWidth: 390, viewportHeight: 844, pointerType: 'touch' }), 'toggle')
+
+  // 手机竖屏连续滚动模式同样走 35%/30%/35% 上下对称热区
+  assert.equal(resolveReaderTapZone({ pageMode: 'scroll', clientX: 40, clientY: 280, viewportWidth: 390, viewportHeight: 844, pointerType: 'touch' }), 'previous')
+  assert.equal(resolveReaderTapZone({ pageMode: 'scroll', clientX: 40, clientY: 560, viewportWidth: 390, viewportHeight: 844, pointerType: 'touch' }), 'next')
+
+  // 手机横屏触摸（宽 >= 768 但 pointerType === 'touch'）也走上下对称热区
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 60, clientY: 320, viewportWidth: 844, viewportHeight: 390, pointerType: 'touch' }), 'next')
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 780, clientY: 60, viewportWidth: 844, viewportHeight: 390, pointerType: 'touch' }), 'previous')
+
+  // 桌面宽屏鼠标端维持原有逻辑：分页按左右 30%/40%/30%，滚动按上下 30%/40%/30%
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 100, clientY: 700, viewportWidth: 1280, viewportHeight: 800, pointerType: 'mouse' }), 'previous')
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 1150, clientY: 100, viewportWidth: 1280, viewportHeight: 800, pointerType: 'mouse' }), 'next')
+  assert.equal(resolveReaderTapZone({ pageMode: 'paginate', clientX: 640, clientY: 100, viewportWidth: 1280, viewportHeight: 800, pointerType: 'mouse' }), 'toggle')
+  assert.equal(resolveReaderTapZone({ pageMode: 'scroll', clientX: 100, clientY: 260, viewportWidth: 1280, viewportHeight: 800, pointerType: 'mouse' }), 'toggle')
+  assert.equal(resolveReaderTapZone({ pageMode: 'scroll', clientX: 100, clientY: 600, viewportWidth: 1280, viewportHeight: 800, pointerType: 'mouse' }), 'next')
 })
 
 test('reader settings - parsing, math clamping and localStorage persistence', () => {

@@ -7,7 +7,7 @@ import { bookmarkOffsetFromPosition, bookmarkPositionFraction, bookmarkSnippet }
 import { BookmarkListModal } from './BookmarkListModal'
 import { GlobalSearchModal } from './GlobalSearchModal'
 import { matchBestChapter } from './sourceSwitchRemap'
-import { calculatePaginationLayout, chapterTurnClassName, findFirstFullyVisibleParagraphIndex, isAtBottomBoundary, isAtTopBoundary, isInteractiveReaderTarget, isTapGesture, paginateTapZone, scrollTapZone, splitParagraphs, swipeDirection, ViewportBounds } from './readerInteractions'
+import { calculatePaginationLayout, chapterTurnClassName, findFirstFullyVisibleParagraphIndex, isAtBottomBoundary, isAtTopBoundary, isInteractiveReaderTarget, isTapGesture, resolveReaderTapZone, splitParagraphs, swipeDirection, ViewportBounds } from './readerInteractions'
 import type { ChapterTurnDirection, ChapterTurnPhase } from './readerInteractions'
 import {
   bufferLoadRange,
@@ -2771,14 +2771,28 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
         return
       }
       if (isTapGesture(start.x, start.y, event.clientX, event.clientY)) {
-        const zone = paginateTapZone(event.clientX, window.innerWidth)
+        const zone = resolveReaderTapZone({
+          pageMode: 'paginate',
+          clientX: event.clientX,
+          clientY: event.clientY,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          pointerType: event.pointerType,
+        })
         if (zone === 'previous') goPrevPage()
         else if (zone === 'next') goNextPage()
         else setToolbarsVisible(visible => !visible)
       }
     } else {
       if (isTapGesture(start.x, start.y, event.clientX, event.clientY)) {
-        const zone = scrollTapZone(event.clientY, window.innerHeight)
+        const zone = resolveReaderTapZone({
+          pageMode: 'scroll',
+          clientX: event.clientX,
+          clientY: event.clientY,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          pointerType: event.pointerType,
+        })
         if (zone === 'previous') {
           if (isAtTopBoundary(window.scrollY)) {
             changeChapter(chapterIndex - 1, 'last')

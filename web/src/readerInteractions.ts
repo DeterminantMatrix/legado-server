@@ -16,8 +16,48 @@ export function paginateTapZone(clientX: number, viewportWidth: number): ReaderT
   return 'toggle'
 }
 
+/**
+ * 手机端上下对称点击热区（方案一）：
+ * 上 35%（左上 / 中上 / 右上）翻到上一页，中 30% 呼出或隐藏菜单栏，下 35%（左下 / 中下 / 右下）翻到下一页。
+ */
 export function mobileTapZone(clientY: number, viewportHeight: number): ReaderTapZone {
-  return scrollTapZone(clientY, viewportHeight)
+  const position = clientY / Math.max(1, viewportHeight)
+  if (position < 0.35) return 'previous'
+  if (position >= 0.65) return 'next'
+  return 'toggle'
+}
+
+/** 判断本次阅读器点击是否应启用手机端上下翻页热区（触摸操作或窄屏视口）。 */
+export function isMobileReaderTap(viewportWidth: number, pointerType?: string): boolean {
+  return pointerType === 'touch' || viewportWidth < 768
+}
+
+/**
+ * 统一解析阅读器点击热区：
+ * - 手机端自动使用上下对称热区（不论平移分页还是连续滚动）；
+ * - 桌面宽屏非触摸端维持原有习惯（分页按左右 30%/40%/30%，滚动按上下 30%/40%/30%）。
+ */
+export function resolveReaderTapZone({
+  pageMode,
+  clientX,
+  clientY,
+  viewportWidth,
+  viewportHeight,
+  pointerType,
+}: {
+  pageMode: 'scroll' | 'paginate'
+  clientX: number
+  clientY: number
+  viewportWidth: number
+  viewportHeight: number
+  pointerType?: string
+}): ReaderTapZone {
+  if (isMobileReaderTap(viewportWidth, pointerType)) {
+    return mobileTapZone(clientY, viewportHeight)
+  }
+  return pageMode === 'paginate'
+    ? paginateTapZone(clientX, viewportWidth)
+    : scrollTapZone(clientY, viewportHeight)
 }
 
 export function isAtTopBoundary(scrollTop: number, threshold = 5): boolean {
