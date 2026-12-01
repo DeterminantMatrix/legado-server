@@ -18,7 +18,6 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.floor
@@ -616,7 +615,7 @@ class EdgeTtsService(
         var cur: Throwable? = error
         while (cur != null) {
             if (cur is WebSocketHandshakeException) return cur
-            cur = if (cur is ExecutionException) cur.cause else cur.cause
+            cur = cur.cause
         }
         return null
     }

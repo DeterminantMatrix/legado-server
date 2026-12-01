@@ -40,7 +40,7 @@ class HttpTtsService(
         val headers: Map<String, String>,
     )
 
-    private data class RateLimitSpec(
+    internal data class RateLimitSpec(
         val maxRequests: Int,
         val windowMs: Long,
     )
