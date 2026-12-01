@@ -740,7 +740,7 @@ class EdgeTtsService(
                 .trim()
                 .lowercase()
             if (contentType !in setOf("audio/mpeg", "audio/mp3")) {
-                throw UnsupportedStreamAudioFormatException("UNSUPPORTED_STREAM_FORMAT:自定义 TTS 返回非 MP3 格式 ($contentType)")
+                throw UnsupportedStreamAudioFormatException("UNSUPPORTED_STREAM_FORMAT:自定义 TTS 必须返回 audio/mpeg，实际为 $contentType")
             }
             val buffer = ByteArray(8192)
             while (true) {
