@@ -1503,6 +1503,7 @@ data class HttpTtsTestRequest(
     val text: String = "欢迎使用开源阅读自定义朗读",
     val speed: Double = 1.0,
     val voice: String = "",
+    val pitch: Double = 1.0,
 )
 
 /** HTTP TTS 导入响应 */

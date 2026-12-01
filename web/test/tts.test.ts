@@ -70,3 +70,13 @@ test('TTS Text Processor - handles empty chapter gracefully', () => {
   assert.equal(data.chunks.length, 0)
   assert.equal(data.totalChars, 0)
 })
+
+test('TTS Text Processor - preserves valid single-character dialogue while skipping punctuation-only fragments', () => {
+  assert.deepEqual(splitSentences('“嗯。”'), ['“嗯。”'])
+  assert.deepEqual(splitSentences('“走！”“好。”'), ['“走！”', '“好。”'])
+  const data = processChapterForTts('序', ['“嗯。”', '……', '“好。”'], true)
+  assert.deepEqual(
+    data.chunks.map(c => c.text),
+    ['序。', '“嗯。”', '……', '“好。”'],
+  )
+})

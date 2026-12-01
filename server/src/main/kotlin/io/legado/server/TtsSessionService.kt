@@ -7,14 +7,17 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
@@ -23,7 +26,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+
+class UnsupportedStreamAudioFormatException(message: String) : IllegalArgumentException(message)
 
 class TtsSessionService(
     private val edgeTts: EdgeTtsService,
@@ -76,6 +82,8 @@ class TtsSession(
     private val onClosed: (TtsSession) -> Unit,
 ) : AutoCloseable {
     internal var httpTtsService: HttpTtsService? = null
+    internal var firstAudioWaitMs: Long = DEFAULT_FIRST_AUDIO_WAIT_MS
+    internal var sseKeepaliveIntervalMs: Long = DEFAULT_SSE_KEEPALIVE_INTERVAL_MS
 
     constructor(
         sessionId: String,
@@ -87,14 +95,17 @@ class TtsSession(
     ) : this(sessionId, ownerId, edgeTts, parentScope, onClosed) {
         this.httpTtsService = httpTtsService
     }
+
     private val createdAt = System.currentTimeMillis()
     private val lastActivityAt = AtomicLong(createdAt)
     private val chunks = Channel<TtsSessionChunkRequest>(48)
-    private val audio = MutableSharedFlow<ByteArray>(replay = 16, extraBufferCapacity = 64)
+    // 扩大 replay/buffer 容量，避免移动端短时重连或 Range 探针丢开头音频帧
+    private val audio = MutableSharedFlow<ByteArray>(replay = 64, extraBufferCapacity = 256)
     private val events = MutableSharedFlow<TtsSessionEvent>(replay = 32, extraBufferCapacity = 64)
     private val closed = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
-    private val audioAttached = AtomicBoolean(false)
+    private val activeAudioStreams = AtomicInteger(0)
+    private val firstAudioAttached = CompletableDeferred<Unit>()
     private val acceptedIds = LinkedHashSet<String>()
     private val lock = Any()
     private var worker: Job? = null
@@ -148,13 +159,15 @@ class TtsSession(
     }
 
     suspend fun streamAudio(output: ByteWriteChannel) {
-        audioAttached.set(true)
+        activeAudioStreams.incrementAndGet()
+        firstAudioAttached.complete(Unit)
         touch()
         try {
+            if (closed.get()) return
             output.writeFully(MP3_SILENCE_PREAMBLE)
             output.flush()
             audio
-                .takeWhile { !closed.get() }
+                .takeWhile { bytes -> bytes.isNotEmpty() && !closed.get() }
                 .collect { bytes ->
                     touch()
                     output.writeFully(bytes)
@@ -162,31 +175,55 @@ class TtsSession(
                 }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Throwable) {
-            // Client disconnected (e.g. range probe or stream aborted), keep session alive
+        } catch (_: Throwable) {
+            // 客户端断开（例如 Range 探针或网络切换），保留会话以便续播
         } finally {
-            audioAttached.set(false)
+            activeAudioStreams.decrementAndGet()
         }
     }
 
     suspend fun streamEvents(writer: java.io.Writer) {
         touch()
-            events
-            .takeWhile { event ->
-                touch()
-                val eventName = if (event.type == "error") "tts_error" else event.type
-                writer.write("event: $eventName\ndata: ${Json.encodeToString(event)}\n\n")
-                writer.flush()
-                event.type !in TERMINAL_EVENTS
+        val writerLock = Any()
+        coroutineScope {
+            val keepaliveJob = launch {
+                while (isActive && !closed.get()) {
+                    delay(sseKeepaliveIntervalMs)
+                    if (closed.get()) break
+                    try {
+                        synchronized(writerLock) {
+                            writer.write(": keepalive\n\n")
+                            writer.flush()
+                        }
+                        touch()
+                    } catch (_: Throwable) {
+                        break
+                    }
+                }
             }
-            .collect()
+            try {
+                events
+                    .takeWhile { event ->
+                        touch()
+                        val eventName = if (event.type == "error") "tts_error" else event.type
+                        synchronized(writerLock) {
+                            writer.write("event: $eventName\ndata: ${Json.encodeToString(event)}\n\n")
+                            writer.flush()
+                        }
+                        event.type !in TERMINAL_EVENTS
+                    }
+                    .collect()
+            } finally {
+                keepaliveJob.cancel()
+            }
+        }
     }
 
     fun isClosed(): Boolean = closed.get()
 
     fun shouldExpire(now: Long): Boolean =
         (!closed.get() && now - createdAt > MAX_LIFETIME_MS) ||
-            (!closed.get() && !audioAttached.get() && now - lastActivityAt.get() > IDLE_TIMEOUT_MS)
+            (!closed.get() && activeAudioStreams.get() <= 0 && now - lastActivityAt.get() > IDLE_TIMEOUT_MS)
 
     override fun close() {
         close("stopped")
@@ -194,10 +231,23 @@ class TtsSession(
 
     fun close(reason: String) {
         if (!closed.compareAndSet(false, true)) return
+        firstAudioAttached.complete(Unit)
         chunks.close()
         worker?.cancel()
+        // 发送空字节哨兵，立即唤醒并优雅结束所有挂起的 streamAudio 协程
+        audio.tryEmit(AUDIO_EOF)
         events.tryEmit(TtsSessionEvent("stopped", sessionId, message = reason))
         onClosed(this)
+    }
+
+    private suspend fun emitAudioChunk(bytes: ByteArray) {
+        if (bytes.isEmpty() || closed.get()) return
+        if (!firstAudioAttached.isCompleted && firstAudioWaitMs > 0L) {
+            withTimeoutOrNull(firstAudioWaitMs) { firstAudioAttached.await() }
+        }
+        if (!closed.get()) {
+            audio.emit(bytes)
+        }
     }
 
     private suspend fun process(chunk: TtsSessionChunkRequest) {
@@ -253,12 +303,14 @@ class TtsSession(
         val service = httpTtsService
             ?: throw IllegalStateException("HttpTtsService 未配置")
         val speedMultiplier = (1.0 + chunk.rate / 100.0).coerceIn(0.2, 4.0)
+        val pitchMultiplier = (1.0 + chunk.pitch / 50.0).coerceIn(0.5, 1.5)
         val (contentType, bytes) = if (chunk.httpTtsId != null) {
             service.synthesizeById(
                 id = chunk.httpTtsId,
                 text = chunk.text,
                 speed = speedMultiplier,
                 voice = chunk.voice,
+                pitch = pitchMultiplier,
             )
         } else if (!chunk.customUrl.isNullOrBlank()) {
             val tts = HttpTts(
@@ -272,22 +324,21 @@ class TtsSession(
                 text = chunk.text,
                 speed = speedMultiplier,
                 voice = chunk.voice,
+                pitch = pitchMultiplier,
             )
         } else {
             throw IllegalArgumentException("缺少 HTTP TTS 参数或 ID")
         }
 
-        if (bytes.isNotEmpty()) {
-            audio.emit(bytes)
+        if (bytes.isNotEmpty() && !isStreamableMp3(contentType, bytes)) {
+            throw UnsupportedStreamAudioFormatException("UNSUPPORTED_STREAM_FORMAT:音源返回 $contentType 非 MP3 流，将自动切换单句播放模式")
         }
-        val durationMs = if (contentType.contains("wav", ignoreCase = true)) {
-            service.estimateDurationMs(bytes, chunk.text)
-        } else {
-            val estimator = Mp3DurationEstimator()
-            estimator.add(bytes)
-            val d = estimator.durationMs()
-            if (d > 0) d else service.estimateDurationMs(bytes, chunk.text)
-        }
+
+        emitAudioChunk(bytes)
+        val estimator = Mp3DurationEstimator()
+        estimator.add(bytes)
+        val d = estimator.durationMs()
+        val durationMs = if (d > 0) d else service.estimateDurationMs(bytes, chunk.text)
         return AudioStreamStats(bytes.size.toLong(), durationMs)
     }
 
@@ -298,11 +349,11 @@ class TtsSession(
     }
 
     private suspend fun streamBlockingAudio(block: (BlockingAudioCallback) -> Unit): AudioStreamStats {
-        val queue = ArrayBlockingQueue<ByteArray>(16)
+        val queue = ArrayBlockingQueue<ByteArray>(32)
         val end = ByteArray(0)
         var byteCount = 0L
         val durationEstimator = Mp3DurationEstimator()
-        kotlinx.coroutines.coroutineScope {
+        coroutineScope {
             val producer = async(Dispatchers.IO) {
                 try {
                     runInterruptible { block { bytes -> queue.put(bytes) } }
@@ -320,7 +371,7 @@ class TtsSession(
                     if (bytes === end) break
                     byteCount += bytes.size
                     durationEstimator.add(bytes)
-                    audio.emit(bytes)
+                    emitAudioChunk(bytes)
                 }
                 producer.await()
             } finally {
@@ -334,8 +385,30 @@ class TtsSession(
         require(request.chunkId.isNotBlank()) { "chunkId 不能为空" }
         require(request.text.trim().isNotEmpty()) { "朗读文本不能为空" }
         require(request.text.length <= 20_000) { "朗读文本过长" }
-        require(request.engine == "edge" || request.engine == "custom") { "在线 TTS 引擎不受支持" }
-        if (request.engine == "custom") require(!request.customUrl.isNullOrBlank()) { "customUrl 不能为空" }
+        require(request.engine in setOf("edge", "custom", "http")) { "在线 TTS 引擎不受支持" }
+        if (request.engine == "custom" || request.engine == "http") {
+            require(request.httpTtsId != null || !request.customUrl.isNullOrBlank()) {
+                "缺少 HTTP TTS 配置或 customUrl"
+            }
+        }
+    }
+
+    private fun isStreamableMp3(contentType: String, bytes: ByteArray): Boolean {
+        val normalizedCt = contentType.substringBefore(';').trim().lowercase()
+        if (bytes.size >= 4) {
+            // 显式拒绝 WAV / OGG / FLAC 等容器格式直接拼进 MP3 流
+            val isWav = bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()
+            val isOgg = bytes[0] == 'O'.code.toByte() && bytes[1] == 'g'.code.toByte() &&
+                bytes[2] == 'g'.code.toByte() && bytes[3] == 'S'.code.toByte()
+            val isFlac = bytes[0] == 'f'.code.toByte() && bytes[1] == 'L'.code.toByte() &&
+                bytes[2] == 'a'.code.toByte() && bytes[3] == 'C'.code.toByte()
+            if (isWav || isOgg || isFlac) return false
+            val isId3 = bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()
+            val isSync = (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xE0) == 0xE0
+            if (isId3 || isSync) return true
+        }
+        return normalizedCt in setOf("audio/mpeg", "audio/mp3", "application/octet-stream", "")
     }
 
     private fun touch() {
@@ -358,6 +431,9 @@ class TtsSession(
 
     companion object {
         private val TERMINAL_EVENTS = setOf("stopped", "error")
+        private val AUDIO_EOF = ByteArray(0)
+        private const val DEFAULT_FIRST_AUDIO_WAIT_MS = 8_000L
+        private const val DEFAULT_SSE_KEEPALIVE_INTERVAL_MS = 25_000L
         private const val IDLE_TIMEOUT_MS = 10 * 60 * 1000L
         private const val MAX_LIFETIME_MS = 6 * 60 * 60 * 1000L
         private val MP3_SILENCE_PREAMBLE = byteArrayOf(
@@ -430,7 +506,6 @@ private class Mp3DurationEstimator {
         val b0 = data[offset].toInt() and 0xFF
         val b1 = data[offset + 1].toInt() and 0xFF
         val b2 = data[offset + 2].toInt() and 0xFF
-        val b3 = data[offset + 3].toInt() and 0xFF
         if (b0 != 0xFF || (b1 and 0xE0) != 0xE0) return null
         val version = (b1 shr 3) and 0x03
         val layer = (b1 shr 1) and 0x03

@@ -3295,18 +3295,20 @@ fun Route.apiRoutes(
                 try {
                     if (req.httpTtsId != null) {
                         val speedMultiplier = (1.0 + req.rate / 100.0).coerceIn(0.2, 4.0)
+                        val pitchMultiplier = (1.0 + req.pitch / 50.0).coerceIn(0.5, 1.5)
                         val (contentType, audioBytes) = httpTtsService.synthesizeById(
                             id = req.httpTtsId,
                             text = text,
                             speed = speedMultiplier,
                             voice = req.voice,
+                            pitch = pitchMultiplier,
                         )
                         call.respondBytes(
                             bytes = audioBytes,
                             contentType = ContentType.parse(contentType),
                             status = HttpStatusCode.OK,
                         )
-                    } else if (req.engine == "custom" && !req.customUrl.isNullOrBlank()) {
+                    } else if ((req.engine == "custom" || req.engine == "http") && !req.customUrl.isNullOrBlank()) {
                         val (contentType, audioBytes) = edgeTts.synthesizeCustom(req)
                         call.respondBytes(
                             bytes = audioBytes,
@@ -3406,6 +3408,7 @@ fun Route.apiRoutes(
                         text = req.text.ifBlank { "欢迎使用开源阅读自定义朗读" },
                         speed = req.speed,
                         voice = req.voice,
+                        pitch = req.pitch,
                     )
                     call.respondBytes(
                         bytes = audioBytes,

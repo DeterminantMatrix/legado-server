@@ -449,6 +449,8 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
   const autoPlayNextChapterRef = useRef(false)
   const webSpeechEngineRef = useRef<WebSpeechEngine | null>(null)
   const httpAudioEngineRef = useRef<HttpAudioTtsEngine | null>(null)
+  const ttsNeedsRestartOnResumeRef = useRef(false)
+  const lastTtsSettingsSigRef = useRef('')
   const wakeLockRef = useRef<WakeLockSentinel | null>(null)
   const preloadedContentRef = useRef(new Map<string, string>())
   /** 正在回源的章节正文（url → Promise），用于让并发请求共用同一次加载。 */
@@ -553,7 +555,7 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
   }, [])
   // Ref to the latest playTtsChunk so that async onEnd callbacks always invoke the freshest version,
   // avoiding stale closure issues when cross-chapter auto-play triggers after chapter content reloads.
-  const playTtsChunkRef = useRef<(idx: number, mode?: TtsSpeakMode) => void>(() => undefined)
+  const playTtsChunkRef = useRef<(idx: number, mode?: TtsSpeakMode, settingsOverride?: ReaderSettings) => void>(() => undefined)
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -873,22 +875,29 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
   }, [])
 
   const stopTts = useCallback(() => {
+    ttsNeedsRestartOnResumeRef.current = false
     stopAllEngines()
     setTtsPlayState('idle')
     setTtsActive(false)
   }, [stopAllEngines])
 
   const pauseTts = useCallback(() => {
-    const engine = getTtsEngine(settings.ttsEngine)
-    engine.pause()
+    // 同时暂停两类引擎实例，防止切换引擎后残留旧引擎继续发声
+    webSpeechEngineRef.current?.pause()
+    httpAudioEngineRef.current?.pause()
     setTtsPlayState('paused')
-  }, [getTtsEngine, settings.ttsEngine])
+  }, [])
 
   const resumeTts = useCallback(() => {
+    if (ttsNeedsRestartOnResumeRef.current) {
+      ttsNeedsRestartOnResumeRef.current = false
+      playTtsChunkRef.current(currentChunkIndex, 'replace')
+      return
+    }
     const engine = getTtsEngine(settings.ttsEngine)
-    engine.resume()
+    engine.resume(settings)
     setTtsPlayState('playing')
-  }, [getTtsEngine, settings.ttsEngine])
+  }, [currentChunkIndex, getTtsEngine, settings])
 
   /**
    * 取一章的正文：优先用预加载缓存，未命中才回源。
@@ -1374,7 +1383,22 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
   }, [scrollStream.head, settings.pageMode])
 
 
-  const playTtsChunk = useCallback((idx: number, mode: TtsSpeakMode = 'replace') => {
+  const buildTtsSettingsSig = useCallback((s: ReaderSettings): string => [
+    s.ttsEngine,
+    s.ttsVoice,
+    s.ttsSpeed,
+    s.ttsPitch,
+    s.ttsHttpTtsId ?? '',
+    s.ttsCustomUrl ?? '',
+    s.ttsCustomHeader ?? '',
+    s.ttsCustomMethod ?? '',
+    s.ttsCustomBody ?? '',
+  ].join('\u0000'), [])
+
+  const ttsSettingsSig = buildTtsSettingsSig(settings)
+
+  const playTtsChunk = useCallback((idx: number, mode: TtsSpeakMode = 'replace', settingsOverride?: ReaderSettings) => {
+    const effectiveSettings = settingsOverride ?? settings
     if (!ttsData.chunks || ttsData.chunks.length === 0) return
     if (idx < 0) idx = 0
     if (idx >= ttsData.chunks.length) {
@@ -1384,7 +1408,7 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
         stopTts()
         return
       }
-      if (settings.ttsAutoNextChapter && chapterIndex < currentBook.chapters.length - 1) {
+      if (effectiveSettings.ttsAutoNextChapter && chapterIndex < currentBook.chapters.length - 1) {
         persist()
         autoPlayNextChapterRef.current = true
         changeChapter(chapterIndex + 1)
@@ -1394,15 +1418,25 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
       return
     }
 
+    lastTtsSettingsSigRef.current = buildTtsSettingsSig(effectiveSettings)
+    ttsNeedsRestartOnResumeRef.current = false
     setCurrentChunkIndex(idx)
     setTtsPlayState('playing')
 
     const chunk = ttsData.chunks[idx]
-    const engine = getTtsEngine(settings.ttsEngine)
+    const engine = getTtsEngine(effectiveSettings.ttsEngine)
+    if (mode === 'replace') {
+      // 切换模式或重读时，停掉另一类引擎防止双引擎叠加发声
+      if (effectiveSettings.ttsEngine === 'webSpeech') {
+        httpAudioEngineRef.current?.stop()
+      } else {
+        webSpeechEngineRef.current?.stop()
+      }
+    }
 
     engine.speak(
       chunk.text,
-      settings,
+      effectiveSettings,
       () => {
         const nextIdx = idx + 1
         if (sleepTimer === 'paragraph') {
@@ -1423,7 +1457,7 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
       mode,
       { chunkId: `${chapterIndex}:${chunk.globalIndex}`, chapterIndex, paragraphIndex: chunk.paragraphIndex },
     )
-    if (settings.ttsEngine !== 'webSpeech') {
+    if (effectiveSettings.ttsEngine !== 'webSpeech') {
       const httpEngine = engine as HttpAudioTtsEngine
       for (let lookahead = 1; lookahead <= 5; lookahead++) {
         const nextIdx = idx + lookahead
@@ -1431,16 +1465,16 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
           const nextChunk = ttsData.chunks[nextIdx]
           void httpEngine.prefetch(
             nextChunk.text,
-            settings,
+            effectiveSettings,
             { chunkId: `${chapterIndex}:${nextChunk.globalIndex}`, chapterIndex, paragraphIndex: nextChunk.paragraphIndex },
           )
         }
       }
     }
-    if (settings.ttsAutoNextChapter && idx >= ttsData.chunks.length - 5) {
+    if (effectiveSettings.ttsAutoNextChapter && idx >= ttsData.chunks.length - 5) {
       preloadNextChapter(chapterIndex)
     }
-  }, [ttsData, sleepTimer, settings, chapterIndex, currentBook.chapters.length, persist, stopTts, getTtsEngine, preloadNextChapter])
+  }, [ttsData, sleepTimer, settings, chapterIndex, currentBook.chapters.length, persist, stopTts, getTtsEngine, preloadNextChapter, buildTtsSettingsSig])
 
   playTtsChunkRef.current = playTtsChunk
 
@@ -1466,7 +1500,7 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
     const h1El = document.querySelector(
       settings.pageMode === 'paginate'
         ? '.reader-paginated-column-body h1'
-        : '.reading-content h1'
+        : '.reading-content:not(.is-scroll-neighbor) h1'
     ) as HTMLElement | null
 
     if (h1El) {
@@ -2583,6 +2617,22 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
     stopAllEngines()
   }, [stopAllEngines])
 
+  // 朗读中切换引擎/音色/语速/语调/HTTP 音源时：立即停旧引擎，播放态防抖热重启，暂停态标记待按最新设置恢复
+  useEffect(() => {
+    const prevSig = lastTtsSettingsSigRef.current
+    lastTtsSettingsSigRef.current = ttsSettingsSig
+    if (!prevSig || prevSig === ttsSettingsSig || !ttsActive) return
+    stopAllEngines()
+    if (ttsPlayState === 'playing') {
+      ttsNeedsRestartOnResumeRef.current = false
+      const timer = window.setTimeout(() => {
+        playTtsChunkRef.current(currentChunkIndex, 'replace')
+      }, 180)
+      return () => window.clearTimeout(timer)
+    }
+    ttsNeedsRestartOnResumeRef.current = true
+  }, [ttsSettingsSig, ttsActive, ttsPlayState, currentChunkIndex, stopAllEngines])
+
   // Chapter content load effect for auto continuous next chapter
   useEffect(() => {
     if (!content || loading || loadedChapterUrl !== chapter?.url) return
@@ -3564,11 +3614,12 @@ export function ReaderScreen({ openBook, startIndex, settings, onSettingsChange,
               type="button"
               className="primary-button"
               onClick={() => {
+                const nextSettings: ReaderSettings = { ...settings, ttsEngine: 'webSpeech' }
                 setOfflineTtsConfirmOpen(false)
-                onSettingsChange({ ...settings, ttsEngine: 'webSpeech' })
+                onSettingsChange(nextSettings)
                 setTtsActive(true)
                 const startIdx = getInitialTtsChunkIndex()
-                playTtsChunk(startIdx)
+                playTtsChunk(startIdx, 'replace', nextSettings)
               }}
             >
               {t('reader.useOfflineVoice', '使用系统离线语音')}

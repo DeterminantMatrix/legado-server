@@ -51,7 +51,53 @@ export const TtsSettingsModal: React.FC<TtsSettingsModalProps> = ({
   const reloadHttpTts = () => {
     api.getHttpTtsList()
       .then(list => {
-        if (list) setHttpTtsList(list)
+        if (!list) return
+        setHttpTtsList(list)
+        if (settings.ttsEngine === 'custom') {
+          if (settings.ttsHttpTtsId) {
+            const matched = list.find(item => item.id === settings.ttsHttpTtsId)
+            if (matched) {
+              const nextHeader = matched.header || ''
+              if (
+                settings.ttsCustomUrl !== matched.url ||
+                settings.ttsVoice !== matched.name ||
+                (settings.ttsCustomHeader || '') !== nextHeader
+              ) {
+                onChange({
+                  ...settings,
+                  ttsVoice: matched.name,
+                  ttsCustomUrl: matched.url,
+                  ttsCustomHeader: nextHeader,
+                })
+              }
+            } else if (list.length > 0) {
+              const first = list[0]
+              onChange({
+                ...settings,
+                ttsHttpTtsId: first.id,
+                ttsVoice: first.name,
+                ttsCustomUrl: first.url,
+                ttsCustomHeader: first.header || '',
+              })
+            } else {
+              onChange({
+                ...settings,
+                ttsHttpTtsId: undefined,
+                ttsCustomUrl: '',
+                ttsCustomHeader: '',
+              })
+            }
+          } else if (list.length > 0 && (!settings.ttsCustomUrl || !settings.ttsCustomUrl.trim())) {
+            const first = list[0]
+            onChange({
+              ...settings,
+              ttsHttpTtsId: first.id,
+              ttsVoice: first.name,
+              ttsCustomUrl: first.url,
+              ttsCustomHeader: first.header || '',
+            })
+          }
+        }
       })
       .catch(() => undefined)
   }
@@ -83,6 +129,8 @@ export const TtsSettingsModal: React.FC<TtsSettingsModalProps> = ({
   const handleEngineChange = (engine: TtsEngineType) => {
     let defaultVoice = settings.ttsVoice
     let httpTtsId = settings.ttsHttpTtsId
+    let customUrl = settings.ttsCustomUrl
+    let customHeader = settings.ttsCustomHeader
     if (engine === 'edge') {
       defaultVoice = 'zh-CN-XiaoxiaoNeural'
       httpTtsId = undefined
@@ -93,12 +141,23 @@ export const TtsSettingsModal: React.FC<TtsSettingsModalProps> = ({
         defaultVoice = zh ? zh.voiceURI : localVoices[0].voiceURI
       }
     } else if (engine === 'custom') {
-      if (httpTtsList.length > 0 && !httpTtsId) {
-        httpTtsId = httpTtsList[0].id
-        defaultVoice = httpTtsList[0].name
+      const selected = httpTtsId ? httpTtsList.find(i => i.id === httpTtsId) : undefined
+      const target = selected ?? httpTtsList[0]
+      if (target) {
+        httpTtsId = target.id
+        defaultVoice = target.name
+        customUrl = target.url
+        customHeader = target.header || ''
       }
     }
-    onChange({ ...settings, ttsEngine: engine, ttsVoice: defaultVoice, ttsHttpTtsId: httpTtsId })
+    onChange({
+      ...settings,
+      ttsEngine: engine,
+      ttsVoice: defaultVoice,
+      ttsHttpTtsId: httpTtsId,
+      ttsCustomUrl: customUrl,
+      ttsCustomHeader: customHeader,
+    })
   }
 
   const handleSelectHttpTts = (tts: HttpTts) => {
@@ -361,6 +420,13 @@ export const TtsSettingsModal: React.FC<TtsSettingsModalProps> = ({
                 onClick={() => onSleepTimerChange('chapter')}
               >
                 {t('tts.timerChapter', '读完本章')}
+              </button>
+              <button
+                type="button"
+                className={`tts-timer-btn ${sleepTimer === 'paragraph' ? 'active' : ''}`}
+                onClick={() => onSleepTimerChange('paragraph')}
+              >
+                {t('tts.timerParagraph', '读完本段')}
               </button>
             </div>
           </div>

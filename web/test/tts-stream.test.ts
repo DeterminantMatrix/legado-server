@@ -429,5 +429,207 @@ test('TTS custom engine without URL safely falls back to default edge engine wit
   engine.stop()
 })
 
+test('Single-character dialogue chunk is submitted instead of silently skipped', async t => {
+  const originalAudio = globalThis.Audio
+  const originalEventSource = globalThis.EventSource
+  const originalFetch = globalThis.fetch
+  const submittedTexts: string[] = []
+
+  Object.assign(globalThis, { Audio: FakeAudio, EventSource: FakeEventSource })
+  globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    if (url === '/api/tts/session') {
+      return new Response(JSON.stringify({
+        sessionId: 'session-single-char',
+        audioUrl: '/api/tts/session/session-single-char/audio',
+        eventsUrl: '/api/tts/session/session-single-char/events',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.endsWith('/chunks')) {
+      const body = JSON.parse(String(init?.body || '{}')) as { text: string }
+      submittedTexts.push(body.text)
+    }
+    return new Response(JSON.stringify({ accepted: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  t.after(() => {
+    globalThis.Audio = originalAudio
+    globalThis.EventSource = originalEventSource
+    globalThis.fetch = originalFetch
+  })
+
+  const engine = new HttpAudioTtsEngine()
+  engine.speak('“嗯。”', settings, () => {}, () => {}, 'replace', { chunkId: 'chunk-single' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(submittedTexts, ['“嗯。”'])
+  engine.stop()
+})
+
+test('Resume after error uses latest updated settings instead of stale failed settings', async t => {
+  const originalAudio = globalThis.Audio
+  const originalEventSource = globalThis.EventSource
+  const originalFetch = globalThis.fetch
+  const submittedChunks: Array<{ engine: string; httpTtsId?: number; customUrl?: string }> = []
+  let seq = 0
+
+  Object.assign(globalThis, { Audio: FakeAudio, EventSource: FakeEventSource })
+  globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    if (url === '/api/tts/session') {
+      seq++
+      return new Response(JSON.stringify({
+        sessionId: `session-resume-${seq}`,
+        audioUrl: `/api/tts/session/session-resume-${seq}/audio`,
+        eventsUrl: `/api/tts/session/session-resume-${seq}/events`,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.endsWith('/chunks')) {
+      const body = JSON.parse(String(init?.body || '{}')) as { engine: string; httpTtsId?: number; customUrl?: string }
+      submittedChunks.push(body)
+      if (body.engine === 'edge') {
+        return new Response(JSON.stringify({ message: 'Edge 403' }), { status: 500, headers: { 'Content-Type': 'application/json' } })
+      }
+    }
+    return new Response(JSON.stringify({ accepted: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  t.after(() => {
+    globalThis.Audio = originalAudio
+    globalThis.EventSource = originalEventSource
+    globalThis.fetch = originalFetch
+  })
+
+  const engine = new HttpAudioTtsEngine()
+  const errors: Error[] = []
+  engine.speak('切换音源恢复测试。', settings, () => {}, err => errors.push(err), 'replace', { chunkId: 'chunk-r1' })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(errors.length, 1)
+
+  const switchedSettings = {
+    ...defaultReaderSettings,
+    ttsEngine: 'custom' as const,
+    ttsHttpTtsId: 7,
+    ttsCustomUrl: 'http://172.17.0.1:18767/tts?text={{speakText}}',
+  }
+  engine.resume(switchedSettings)
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  const lastChunk = submittedChunks[submittedChunks.length - 1]
+  assert.equal(lastChunk.engine, 'custom')
+  assert.equal(lastChunk.httpTtsId, 7)
+  assert.equal(lastChunk.customUrl, 'http://172.17.0.1:18767/tts?text={{speakText}}')
+  engine.stop()
+})
+
+test('Stream disconnect while paused does not emit error and reconnects cleanly on resume', async t => {
+  const originalAudio = globalThis.Audio
+  const originalEventSource = globalThis.EventSource
+  const originalFetch = globalThis.fetch
+  let sessionCount = 0
+
+  Object.assign(globalThis, { Audio: FakeAudio, EventSource: FakeEventSource })
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url === '/api/tts/session') {
+      sessionCount++
+      return new Response(JSON.stringify({
+        sessionId: `session-pause-drop-${sessionCount}`,
+        audioUrl: `/api/tts/session/session-pause-drop-${sessionCount}/audio`,
+        eventsUrl: `/api/tts/session/session-pause-drop-${sessionCount}/events`,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({ accepted: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  t.after(() => {
+    globalThis.Audio = originalAudio
+    globalThis.EventSource = originalEventSource
+    globalThis.fetch = originalFetch
+  })
+
+  const engine = new HttpAudioTtsEngine()
+  const errors: Error[] = []
+  engine.speak('暂停超时断流测试。', settings, () => {}, err => errors.push(err), 'replace', { chunkId: 'chunk-p1' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sessionCount, 1)
+
+  engine.pause()
+  const audio = FakeAudio.instances[FakeAudio.instances.length - 1]
+  // 模拟暂停超过 100 秒后反代断流触发 ended
+  audio.emit('ended')
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(errors.length, 0, 'Disconnect while paused must not report an error')
+
+  engine.resume(settings)
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(sessionCount, 2, 'Resuming after paused disconnect should transparently recreate session')
+  assert.equal(errors.length, 0)
+  engine.stop()
+})
+
+test('Non-MP3 HTTP TTS source automatically falls back to per-chunk blob playback', async t => {
+  const originalAudio = globalThis.Audio
+  const originalEventSource = globalThis.EventSource
+  const originalFetch = globalThis.fetch
+  const originalCreateObjectURL = URL.createObjectURL
+  const originalRevokeObjectURL = URL.revokeObjectURL
+  let speakCalls = 0
+  let revokedCount = 0
+
+  Object.assign(globalThis, { Audio: FakeAudio, EventSource: FakeEventSource })
+  URL.createObjectURL = () => 'blob:mock-wav-url'
+  URL.revokeObjectURL = () => { revokedCount++ }
+
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url === '/api/tts/session') {
+      return new Response(JSON.stringify({
+        sessionId: 'session-wav',
+        audioUrl: '/api/tts/session/session-wav/audio',
+        eventsUrl: '/api/tts/session/session-wav/events',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url === '/api/tts/speak') {
+      speakCalls++
+      return new Response(new Uint8Array([0x52, 0x49, 0x46, 0x46]), { status: 200, headers: { 'Content-Type': 'audio/wav' } })
+    }
+    return new Response(JSON.stringify({ accepted: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  t.after(() => {
+    globalThis.Audio = originalAudio
+    globalThis.EventSource = originalEventSource
+    globalThis.fetch = originalFetch
+    URL.createObjectURL = originalCreateObjectURL
+    URL.revokeObjectURL = originalRevokeObjectURL
+  })
+
+  const wavSettings = {
+    ...defaultReaderSettings,
+    ttsEngine: 'custom' as const,
+    ttsHttpTtsId: 99,
+    ttsCustomUrl: 'http://127.0.0.1/wav-tts',
+  }
+  const engine = new HttpAudioTtsEngine()
+  let ended = 0
+  const errors: Error[] = []
+  engine.speak('WAV 格式自动回退测试。', wavSettings, () => { ended++ }, err => errors.push(err), 'replace', { chunkId: 'chunk-wav-1' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  const events = FakeEventSource.instances[FakeEventSource.instances.length - 1]
+  events.emit('tts_error', {
+    type: 'error',
+    sessionId: 'session-wav',
+    chunkId: 'chunk-wav-1',
+    message: 'UNSUPPORTED_STREAM_FORMAT:音源返回 audio/wav 非 MP3 流',
+  })
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  assert.equal(speakCalls, 1)
+  assert.equal(errors.length, 0)
+  const audio = FakeAudio.instances[FakeAudio.instances.length - 1]
+  assert.equal(audio.src, 'blob:mock-wav-url')
+  audio.emit('ended')
+  assert.equal(ended, 1)
+  assert.ok(revokedCount >= 1)
+  engine.stop()
+})
+
 
 

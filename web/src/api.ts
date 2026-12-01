@@ -1119,7 +1119,7 @@ export const api = {
   appendTtsSessionChunk: (sessionId: string, chunk: TtsSessionChunkRequest) => request<{ accepted: boolean }>(`/api/tts/session/${encodeURIComponent(sessionId)}/chunks`, { method: 'POST', body: JSON.stringify(chunk) }),
   controlTtsSession: (sessionId: string, action: 'pause' | 'resume' | 'stop') => request<{ accepted: boolean }>(`/api/tts/session/${encodeURIComponent(sessionId)}/control`, { method: 'POST', body: JSON.stringify({ action }) }),
   deleteTtsSession: (sessionId: string) => request<void>(`/api/tts/session/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }),
-  fetchTtsAudioBlob: async (req: TtsSpeakRequest): Promise<Blob> => {
+  fetchTtsAudioBlob: async (req: TtsSpeakRequest, signal?: AbortSignal): Promise<Blob> => {
     const headers = new Headers({ 'Content-Type': 'application/json' })
     if (csrfToken) headers.set('X-CSRF-Token', csrfToken)
     headers.set('Accept-Language', getCurrentLocale())
@@ -1128,6 +1128,7 @@ export const api = {
       headers,
       credentials: 'same-origin',
       body: JSON.stringify(req),
+      signal,
     })
     if (!response.ok) {
       const err = await response.json().catch(() => ({ message: response.statusText })) as { message?: string }
@@ -1140,7 +1141,7 @@ export const api = {
   saveHttpTts: (tts: HttpTts) => request<HttpTts>('/api/http-tts', { method: 'POST', body: JSON.stringify(tts) }),
   deleteHttpTts: (id: number) => request<void>(`/api/http-tts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   importHttpTts: (list: HttpTts[]) => request<{ total: number; imported: number; failed: number }>('/api/http-tts/import', { method: 'POST', body: JSON.stringify(list) }),
-  testHttpTts: async (req: { tts: HttpTts; text?: string; speed?: number; voice?: string }): Promise<Blob> => {
+  testHttpTts: async (req: { tts: HttpTts; text?: string; speed?: number; voice?: string; pitch?: number }): Promise<Blob> => {
     const headers = new Headers({ 'Content-Type': 'application/json' })
     if (csrfToken) headers.set('X-CSRF-Token', csrfToken)
     headers.set('Accept-Language', getCurrentLocale())

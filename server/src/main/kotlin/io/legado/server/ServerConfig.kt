@@ -95,6 +95,11 @@ data class ServerConfig(
     val databaseJdbcUrl: String? = null,
     val databaseUser: String? = null,
     val databasePassword: String? = null,
+    /**
+     * 可选的本地 Edge-TTS 桥接地址（环境变量 `LEGADO_EDGE_TTS_BRIDGE_URL` 或配置项 `tts.edge_bridge_url`）。
+     * 配置后内置 Edge-TTS 优先通过该桥接合成，桥接失败时自动回退到内置 Edge-TTS v2 直连。
+     */
+    val edgeTtsBridgeUrl: String? = null,
 ) {
     /** 是否为关系型以外的外部库（postgres）——用于选择连接方式与方言。 */
     val isExternalDatabase: Boolean get() = databaseType.lowercase() != "sqlite"
@@ -236,6 +241,7 @@ data class ServerConfig(
             put("cache.audio.prefetch", config.audioPrefetchEnabled.toString())
             put("cache.audio.gc", config.audioGcEnabled.toString())
             put("cover.self_heal", config.coverSelfHealEnabled.toString())
+            config.edgeTtsBridgeUrl?.takeIf { it.isNotBlank() }?.let { put("tts.edge_bridge_url", it) }
         }
 
         private fun formatGb(bytes: Long): String {
@@ -338,6 +344,7 @@ data class ServerConfig(
                     "postgres" -> pick("LEGADO_DB_PASSWORD", "database.postgres.password")
                     else -> null
                 },
+                edgeTtsBridgeUrl = pick("LEGADO_EDGE_TTS_BRIDGE_URL", "tts.edge_bridge_url"),
             )
         }
 

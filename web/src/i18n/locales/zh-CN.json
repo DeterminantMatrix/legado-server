@@ -715,6 +715,7 @@
     "timerOff": "关闭",
     "timerMins": "{{count}} 分钟",
     "timerChapter": "读完本章",
+    "timerParagraph": "读完本段",
     "customHint": "可用占位符：",
     "voice_zh-CN-XiaoxiaoNeural": "晓晓 (女声·温暖自然·推荐)",
     "voice_zh-CN-YunxiNeural": "云希 (男声·沉稳磁性·推荐)",

@@ -715,6 +715,7 @@
     "timerOff": "オフ",
     "timerMins": "{{count}} 分",
     "timerChapter": "現在の章の最後まで",
+    "timerParagraph": "現在の段落の最後まで",
     "customHint": "使用可能なプレースホルダー：",
     "voice_zh-CN-XiaoxiaoNeural": "暁暁 (女性・温かみのある自然な声・おすすめ)",
     "voice_zh-CN-YunxiNeural": "雲希 (男性・落ち着いた重厚な声・おすすめ)",

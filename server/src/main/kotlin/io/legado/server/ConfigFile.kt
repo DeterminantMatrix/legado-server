@@ -114,6 +114,10 @@ object ConfigFile {
         cover:
           # 封面自愈巡检（等价 LEGADO_COVER_SELFHEAL）：定时给缺封面的书架书补抓
           self_heal: ${v("cover.self_heal", "true")}
+
+        tts:
+          # 可选本地 Edge-TTS 桥接地址（等价 LEGADO_EDGE_TTS_BRIDGE_URL），留空则直接走内置 Edge-TTS v2 协议
+          edge_bridge_url: "${v("tts.edge_bridge_url", "")}"
         """.trimIndent() + "\n"
     }
 

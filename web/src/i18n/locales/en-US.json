@@ -715,6 +715,7 @@
     "timerOff": "Off",
     "timerMins": "{{count}} mins",
     "timerChapter": "End of chapter",
+    "timerParagraph": "End of paragraph",
     "customHint": "Available placeholders:",
     "voice_zh-CN-XiaoxiaoNeural": "Xiaoxiao (Female · Warm & Natural · Recommended)",
     "voice_zh-CN-YunxiNeural": "Yunxi (Male · Deep & Calming · Recommended)",

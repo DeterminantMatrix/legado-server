@@ -95,7 +95,7 @@ fun Application.legadoApplication(
         illustrationCache = illustrationCache,
         illustrationFetcher = imageFetcher,
     ) { message -> log.info(message) }
-    val edgeTts = EdgeTtsService()
+    val edgeTts = EdgeTtsService(bridgeUrl = config.edgeTtsBridgeUrl)
     val httpTtsService = HttpTtsService(database)
     val ttsSessions = TtsSessionService(edgeTts, httpTtsService)
     // WebDAV 存储区在多个地方用到（WebDAV 服务端 + 「从 WebDAV 导入书籍」+ 定时备份导出），
